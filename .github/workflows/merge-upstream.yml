@@ -29,6 +29,7 @@ jobs:
       with:
         fetch-depth: 0
         lfs: true
+        token: ${{ secrets.GH_PAT || github.token }}
 
     - name: Set git config
       run : |
@@ -59,20 +60,43 @@ jobs:
         fi
 
     - name: Load upstream commits
-      run: git pull https://github.com/coolsnowwolf/lede.git --log --no-commit
+      run: |
+        git fetch https://github.com/coolsnowwolf/lede.git
+        if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+          echo "Already up to date with upstream."
+          exit 0
+        fi
+        merge_status=0
+        git merge FETCH_HEAD --log --no-commit --no-ff || merge_status=$?
+        if [ ! -f .git/MERGE_HEAD ]; then
+          exit "$merge_status"
+        fi
+        # Preserve downstream workflows so upstream workflow changes/deletions
+        # do not overwrite our CI or cause modify/delete conflicts.
+        git rm -rf --ignore-unmatch .github/workflows
+        rm -rf .github/workflows
+        git checkout HEAD -- .github/workflows
+        unmerged=$(git diff --name-only --diff-filter=U)
+        if [ -n "$unmerged" ]; then
+          echo "Unresolved merge conflicts outside .github/workflows:"
+          echo "$unmerged"
+          exit 1
+        fi
 
     - name: Apply commit changes
       run: |
         if [ -f ./.git/MERGE_MSG ]; then
-        mkdir ./tmp && cp ./.git/MERGE_MSG ./tmp/message
-        sed -i "1c [bot] AutoMerging: merge all upstream's changes:" ./tmp/message
-        # sed -i '/^\#.*/d' ./tmp/message
-        git commit --file="./tmp/message"
+          msg_file=$(mktemp)
+          cp ./.git/MERGE_MSG "$msg_file"
+          sed -i "1c [bot] AutoMerging: merge all upstream's changes:" "$msg_file"
+          sed -i '/^#/d' "$msg_file"
+          git commit --file="$msg_file"
+          rm -f "$msg_file"
         else
-        echo "There is no merge commits."
+          echo "There is no merge commits."
         fi
 
     - name: Push Commits
       env:
         DOWNSTREAM_BRANCH: ${{ github.ref_name }}
-      run: git push origin $DOWNSTREAM_BRANCH
+      run: git push origin "$DOWNSTREAM_BRANCH"
